@@ -3,6 +3,7 @@
 const path    = require('path');
 const { session } = require('electron');
 const { adDomains } = require('./adBlockList');
+const { urlMatchesDomains, isSafeExternalUrl } = require('../shared/constants');
 
 const VISIBILITY_PRELOAD = path.join(__dirname, 'preload-visibility.js');
 
@@ -32,12 +33,12 @@ function getOrCreateSession(accountId, providerConfig) {
   if (providerConfig && providerConfig.id === 'outlook') {
     sess.setUserAgent(
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
-      '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
+      `(KHTML, like Gecko) Chrome/${process.versions.chrome.split('.')[0]}.0.0.0 Safari/537.36`
     );
   }
 
-  attachAdBlocker(sess, providerConfig);
-  attachNotificationPermission(sess);
+  attachAdBlocker(sess, providerConfig.safeDomains);
+  attachPermissionHandlers(sess, providerConfig.safeDomains);
 
   sessions.set(accountId, sess);
   return sess;
@@ -48,27 +49,17 @@ function getOrCreateSession(accountId, providerConfig) {
  * Safe domains take precedence: if a URL's host matches a safe domain
  * it is always allowed, regardless of the ad-block list.
  */
-function attachAdBlocker(sess, providerConfig) {
-  const safeDomains = (providerConfig && providerConfig.safeDomains) || [];
-
+function attachAdBlocker(sess, safeDomains) {
   sess.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
-    try {
-      const host = new URL(details.url).hostname;
-
-      const isSafe = safeDomains.some(d => host === d || host.endsWith('.' + d));
-      if (isSafe) { callback({ cancel: false }); return; }
-
-      const isAd = adDomains.some(d => host === d || host.endsWith('.' + d));
-      callback({ cancel: isAd });
-    } catch {
-      callback({ cancel: false });
-    }
+    callback({ cancel: !urlMatchesDomains(details.url, safeDomains) && urlMatchesDomains(details.url, adDomains) });
   });
 
-  // Strip X-Frame-Options and frame-restricting CSP from all responses.
+  // Strip X-Frame-Options and frame-restricting CSP for frames on provider pages.
   // Google (and other providers) set these on auth/cookie iframes, causing
   // ERR_BLOCKED_BY_RESPONSE and hanging the auth flow inside the BrowserView.
   sess.webRequest.onHeadersReceived({ urls: ['*://*/*'] }, (details, callback) => {
+    const page = details.webContents && !details.webContents.isDestroyed() ? details.webContents.getURL() : '';
+    if (!urlMatchesDomains(page, safeDomains)) { callback({}); return; }
     const headers = Object.assign({}, details.responseHeaders);
     // Headers may be lowercase or mixed-case depending on the server
     for (const key of Object.keys(headers)) {
@@ -86,36 +77,15 @@ function attachAdBlocker(sess, providerConfig) {
   });
 }
 
-/**
- * Deny Web Notifications permission so Gmail/Zoho don't double-fire them.
- * We raise our own Electron-native Notification objects from the main process.
- * All other permissions (media, clipboard-read, etc.) are allowed.
- *
- * Also sets the synchronous pre-flight check handler required by Electron 33+
- * for WebAuthn/passkeys. Without setPermissionCheckHandler returning true for
- * publickey-credentials-*, Chromium blocks the WebAuthn call before the page
- * ever sees it and the passkey UI silently never appears.
- */
-function attachNotificationPermission(sess) {
-  sess.setPermissionRequestHandler((_webContents, permission, callback) => {
-    // Explicit allow for WebAuthn / passkey ceremonies — documents intent and
-    // survives any future change to the default. Note that on unsigned macOS
-    // builds the ceremony will still fail at the OS level (see docs/GOTCHAS.md).
-    if (permission === 'publickey-credentials-get' ||
-        permission === 'publickey-credentials-create') {
-      callback(true);
-      return;
-    }
-    callback(permission !== 'notifications');
+function attachPermissionHandlers(sess, safeDomains) {
+  sess.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+    const allowed = permission !== 'notifications' && urlMatchesDomains(details.requestingUrl, safeDomains);
+    callback(allowed && (permission !== 'openExternal' || isSafeExternalUrl(details.externalURL)));
   });
 
-  sess.setPermissionCheckHandler((_webContents, permission) => {
-    if (permission === 'publickey-credentials-get' ||
-        permission === 'publickey-credentials-create') {
-      return true;
-    }
-    return permission !== 'notifications';
-  });
+  sess.setPermissionCheckHandler((_webContents, permission, requestingOrigin) =>
+    permission !== 'notifications' && urlMatchesDomains(requestingOrigin, safeDomains)
+  );
 }
 
 /** Remove a session from the cache (called when an account is deleted). */

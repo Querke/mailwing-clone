@@ -2,7 +2,7 @@
 
 const { ipcMain, nativeTheme, Menu, BrowserWindow, app, shell } = require('electron');
 const os = require('os');
-const { IPC }       = require('../shared/constants');
+const { IPC, isSafeExternalUrl } = require('../shared/constants');
 const { PROVIDERS } = require('../shared/providers');
 const notes         = require('./notes');
 
@@ -127,7 +127,7 @@ function register({ win, viewManager, accounts, tray, updateChecker }) {
 
   // Open a URL in the system browser.
   ipcMain.on(IPC.OPEN_EXTERNAL, (_e, { url }) => {
-    shell.openExternal(url);
+    if (isSafeExternalUrl(url)) shell.openExternal(url);
   });
 
   // Hide/reveal the active BrowserView so HTML overlays (modals) can show through.

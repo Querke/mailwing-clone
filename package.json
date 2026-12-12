@@ -16,8 +16,8 @@
   },
   "devDependencies": {
     "@electron/notarize": "^2.5.0",
-    "electron": "^33.0.0",
-    "electron-builder": "^25.0.0"
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.mailwing.app",

@@ -2,7 +2,7 @@
 
 const { BrowserView, net } = require('electron');
 const { PROVIDERS }        = require('../shared/providers');
-const { SIDEBAR_WIDTH, IPC } = require('../shared/constants');
+const { SIDEBAR_WIDTH, IPC, urlMatchesDomains, isSafeExternalUrl } = require('../shared/constants');
 const sessionManager       = require('./sessionManager');
 const notifications        = require('./notifications');
 
@@ -15,6 +15,7 @@ const views = new Map();
 
 // Unread counts per account (mail view only)
 const unreadCounts = new Map();
+const notifyAfter = new Map();
 
 // Currently visible view key
 let activeKey = null;
@@ -127,16 +128,8 @@ function createView(accountId, serviceId) {
   // Passkey challenges and OAuth flows open child windows that need access
   // to the same cookies/auth state as the parent page.
   view.webContents.setWindowOpenHandler(({ url }) => {
-    let isAuthOrigin = false;
-    try {
-      const { hostname } = new URL(url);
-      isAuthOrigin = provider.safeDomains.some(
-        d => hostname === d || hostname.endsWith('.' + d)
-      );
-    } catch { /* invalid URL — fall through to system browser */ }
-
-    if (!isAuthOrigin) {
-      require('electron').shell.openExternal(url);
+    if (!urlMatchesDomains(url, provider.safeDomains)) {
+      if (isSafeExternalUrl(url)) require('electron').shell.openExternal(url);
       return { action: 'deny' };
     }
 
@@ -187,6 +180,7 @@ function createView(accountId, serviceId) {
 
   // Mail views: track unread count, extract avatar, and inject provider CSS overrides
   if (serviceId === 'mail') {
+    notifyAfter.set(accountId, Date.now() + 60_000);
     attachTitleWatcher(view, accountId, provider);
     attachUnreadPoller(view, accountId, provider);
     attachAvatarExtractor(view, accountId, provider, sess);
@@ -212,12 +206,8 @@ function attachTitleWatcher(view, accountId, provider) {
     // prevents SPA navigations from incorrectly zeroing out the live count.
     if (match) {
       // regex may have alternation groups — pick the first defined capture group
-      const raw   = match[1] ?? match[2];
-      const count = raw != null ? parseInt(raw, 10) : 0;
-      const prev  = unreadCounts.get(accountId) || 0;
-      unreadCounts.set(accountId, count);
-      if (count > prev) notifications.fireNewEmailNotification(accountId, count - prev);
-      broadcastUnread();
+      const raw = match[1] ?? match[2];
+      setUnreadCount(accountId, raw != null ? parseInt(raw, 10) : 0);
     }
 
     // ── Email extraction ─────────────────────────────────────────────────
@@ -254,12 +244,7 @@ function attachUnreadPoller(view, accountId, provider) {
     if (!view || !view.webContents || view.webContents.isDestroyed()) return;
     try {
       const result = await view.webContents.executeJavaScript(provider.unreadScript);
-      if (typeof result === 'number' && result >= 0) {
-        const prev = unreadCounts.get(accountId) || 0;
-        unreadCounts.set(accountId, result);
-        if (result > prev) notifications.fireNewEmailNotification(accountId, result - prev);
-        broadcastUnread();
-      }
+      if (typeof result === 'number' && result >= 0) setUnreadCount(accountId, result);
     } catch { /* page not ready yet — next tick will retry */ }
   };
 
@@ -544,6 +529,7 @@ function destroyAccountViews(accountId) {
   }
 
   unreadCounts.delete(accountId);
+  notifyAfter.delete(accountId);
 
   if (activeKey && activeKey.startsWith(accountId + ':')) {
     activeKey = null;
@@ -619,6 +605,15 @@ function getActiveAccountId() {
 
 function viewKey(accountId, serviceId) {
   return `${accountId}:${serviceId}`;
+}
+
+function setUnreadCount(accountId, count) {
+  const prev = unreadCounts.get(accountId) || 0;
+  unreadCounts.set(accountId, count);
+  if (count > prev && Date.now() > notifyAfter.get(accountId)) {
+    notifications.fireNewEmailNotification(accountId, count - prev);
+  }
+  broadcastUnread();
 }
 
 function broadcastUnread() {

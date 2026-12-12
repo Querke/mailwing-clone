@@ -55,7 +55,7 @@ const PROVIDERS = {
     })()`,
 
     // Selector for the avatar image on a logged-in Gmail page
-    avatarSelector: 'a[aria-label*="Google Account"] img, img[data-src*="googleusercontent"]',
+    avatarSelector: 'a[href*="SignOutOptions"] img[src*="googleusercontent.com"], img[src*="googleusercontent.com/ogw/"], img[data-src*="googleusercontent"]',
 
     // Compose URL for mailto: links
     mailtoComposeUrl: (rawUrl) =>

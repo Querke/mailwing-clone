@@ -2,6 +2,7 @@
 
 const { Tray, Menu, app } = require('electron');
 const path = require('path');
+const { START_IN_TRAY_ARG } = require('../shared/constants');
 
 let tray            = null;
 let mainWin         = null;
@@ -14,7 +15,7 @@ function init({ win, accounts, viewManager }) {
   accountsModule = accounts;
   viewManagerMod = viewManager;
 
-  const iconPath = path.join(__dirname, '../../build/tray-icon.png');
+  const iconPath = path.join(__dirname, '../../build', process.platform === 'darwin' ? 'tray-icon.png' : 'icon.png');
   tray = new Tray(iconPath);
   tray.setToolTip('Mailwing');
 
@@ -60,6 +61,12 @@ function updateContextMenu() {
       ? [{ type: 'separator' }, ...accountItems]
       : []),
     { type: 'separator' },
+    ...(process.platform === 'win32' ? [{
+      label: 'Start in tray with Windows',
+      type: 'checkbox',
+      checked: app.getLoginItemSettings({ args: [START_IN_TRAY_ARG] }).openAtLogin,
+      click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked, args: [START_IN_TRAY_ARG] }),
+    }] : []),
     { label: 'Quit', click: () => app.quit() },
   ];
 

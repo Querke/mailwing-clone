@@ -4,6 +4,7 @@ const { app, BrowserWindow, shell, nativeTheme, Menu } = require('electron');
 const path = require('path');
 
 const { PROVIDERS }   = require('../shared/providers');
+const { isSafeExternalUrl, START_IN_TRAY_ARG } = require('../shared/constants');
 const accounts        = require('./accounts');
 const windowState     = require('./windowState');
 const viewManager     = require('./viewManager');
@@ -11,7 +12,6 @@ const notifications   = require('./notifications');
 const tray            = require('./tray');
 const darkMode        = require('./darkMode');
 const ipcHandlers     = require('./ipcHandlers');
-const updateChecker   = require('./updateChecker');
 
 // ─── Performance flags ───────────────────────────────────────────────────────
 // Must be set before app is ready.
@@ -123,14 +123,17 @@ function createWindow() {
 
   mainWin.loadFile(path.join(__dirname, '../renderer/index.html'));
 
-  mainWin.once('ready-to-show', () => {
-    mainWin.show();
+  mainWin.once('show', () => {
     if (saved.isMaximized) mainWin.maximize();
+  });
+
+  mainWin.once('ready-to-show', () => {
+    if (!process.argv.includes(START_IN_TRAY_ARG)) mainWin.show();
   });
 
   // Open any links that try to open a new window in the system browser
   mainWin.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (isSafeExternalUrl(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
 
@@ -140,12 +143,8 @@ function createWindow() {
   tray.init({ win: mainWin, accounts, viewManager });
   viewManager.setTray(tray); // wire up so broadcastUnread updates dock + menu bar
   darkMode.init(mainWin);
-  ipcHandlers.register({ win: mainWin, viewManager, accounts, tray, updateChecker });
+  ipcHandlers.register({ win: mainWin, viewManager, accounts, tray });
   setAppMenu(mainWin);
-
-  // Background poll: nudges the renderer to show an update banner when a newer
-  // GitHub release is published. First check fires 10 s after launch.
-  updateChecker.start({ win: mainWin });
 
   // ── Window state persistence ────────────────────────────────────────────
   let resizeTimer;
@@ -159,11 +158,11 @@ function createWindow() {
 
   mainWin.on('move', () => windowState.save(mainWin));
 
-  // On macOS: hide instead of close so the tray and dock can restore the window.
+  // Hide instead of close so the tray and dock can restore the window.
   // forceQuit is set by before-quit (tray → Quit), which lets the window actually close.
   mainWin.on('close', (e) => {
     windowState.save(mainWin);
-    if (process.platform === 'darwin' && !forceQuit) {
+    if (!forceQuit) {
       e.preventDefault();
       mainWin.hide();
       // macOS removes the dock icon when all windows are hidden, taking the
@@ -188,7 +187,7 @@ function createWindow() {
   // visit each account manually.
   viewManager.warmUpMailViews();
 
-  // Fires only on actual quit (forceQuit = true on macOS, or close on Windows/Linux).
+  // Fires only on actual quit (forceQuit = true).
   mainWin.on('closed', () => {
     viewManager.destroyAllViews();
     mainWin = null;
@@ -242,6 +241,7 @@ app.on('open-url', (event, url) => {
 app.on('second-instance', (_event, argv) => {
   if (mainWin) {
     if (mainWin.isMinimized()) mainWin.restore();
+    mainWin.show();
     mainWin.focus();
   }
   const mailtoUrl = argv.find(a => a.startsWith('mailto:'));

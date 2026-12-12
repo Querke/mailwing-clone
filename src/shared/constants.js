@@ -1,6 +1,7 @@
 'use strict';
 
 const SIDEBAR_WIDTH = 72;
+const START_IN_TRAY_ARG = '--start-in-tray';
 
 const IPC = {
   // renderer → main (invoke = async request/response)
@@ -39,4 +40,21 @@ const IPC = {
   UPDATE_AVAILABLE:  'update-available',
 };
 
-module.exports = { SIDEBAR_WIDTH, IPC };
+function urlMatchesDomains(url, domains) {
+  try {
+    const { hostname } = new URL(url);
+    return domains.some(d => hostname === d || hostname.endsWith('.' + d));
+  } catch {
+    return false;
+  }
+}
+
+function isSafeExternalUrl(url) {
+  try {
+    return ['http:', 'https:', 'mailto:'].includes(new URL(url).protocol);
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { SIDEBAR_WIDTH, START_IN_TRAY_ARG, IPC, urlMatchesDomains, isSafeExternalUrl };
