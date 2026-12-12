@@ -33,26 +33,8 @@ const PROVIDERS = {
 
     defaultService: 'mail',
 
-    // Gmail title: "(3) Inbox - user@gmail.com"  OR  "Inbox (3) - user@gmail.com"
-    // Match count anywhere in the title to handle both formats
-    unreadTitleRegex: /\((\d+)\)/,
-
-    // DOM-based unread poller — runs inside the Gmail page every 30 s as a fallback.
-    // Returns the inbox unread count as a number, or -1 if it can't be determined.
-    unreadScript: `(function(){
-      try {
-        // Gmail: inbox nav link has aria-label like "Inbox, 3 unread conversations"
-        var link = document.querySelector('a[href*="#inbox"][aria-label]');
-        if (link) {
-          var m = link.getAttribute('aria-label').match(/(\\d+)/);
-          if (m) return +m[1];
-        }
-        // Fallback: title
-        var tm = document.title.match(/\\((\\d+)\\)/);
-        if (tm) return +tm[1];
-      } catch(e) {}
-      return -1;
-    })()`,
+    unreadTitleRegex: null,
+    unreadFeedUrl: 'https://mail.google.com/mail/feed/atom/%5Esmartlabel_personal',
 
     // Selector for the avatar image on a logged-in Gmail page
     avatarSelector: 'a[href*="SignOutOptions"] img[src*="googleusercontent.com"], img[src*="googleusercontent.com/ogw/"], img[data-src*="googleusercontent"]',

@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('mailwing', {
 
   // ── Push events from main ─────────────────────────────────────────────────
   onAccountsUpdated: (cb) => ipcRenderer.on('accounts-updated',  (_e, d) => cb(d)),
+  onActiveViewChanged: (cb) => ipcRenderer.on('active-view-changed', (_e, d) => cb(d)),
   onUnreadUpdated:   (cb) => ipcRenderer.on('unread-updated',    (_e, d) => cb(d)),
   onDarkModeChanged: (cb) => ipcRenderer.on('dark-mode-changed', (_e, d) => cb(d)),
   onShowBugReport:   (cb) => ipcRenderer.on('show-bug-report',   ()      => cb()),

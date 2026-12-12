@@ -16,6 +16,7 @@ const views = new Map();
 // Unread counts per account (mail view only)
 const unreadCounts = new Map();
 const notifyAfter = new Map();
+const newestMessageSeen = new Map();
 
 // Currently visible view key
 let activeKey = null;
@@ -200,7 +201,7 @@ function attachTitleWatcher(view, accountId, provider) {
     if (!title) return;
 
     // ── Unread count ─────────────────────────────────────────────────────
-    const match = provider.unreadTitleRegex.exec(title);
+    const match = provider.unreadTitleRegex && provider.unreadTitleRegex.exec(title);
     // Only update the count when the title actually contains unread info.
     // Skipping non-matching titles (e.g. individual email subject lines in SPAs)
     // prevents SPA navigations from incorrectly zeroing out the live count.
@@ -238,19 +239,29 @@ function attachTitleWatcher(view, accountId, provider) {
  * This catches providers whose title doesn't reliably encode the unread count.
  */
 function attachUnreadPoller(view, accountId, provider) {
-  if (!provider.unreadScript) return;
+  if (!provider.unreadScript && !provider.unreadFeedUrl) return;
 
+  let startedPolls = 0;
+  let appliedPoll = 0;
   const poll = async () => {
     if (!view || !view.webContents || view.webContents.isDestroyed()) return;
+    const pollId = ++startedPolls;
     try {
-      const result = await view.webContents.executeJavaScript(provider.unreadScript);
-      if (typeof result === 'number' && result >= 0) setUnreadCount(accountId, result);
+      if (provider.unreadFeedUrl) {
+        const res = await view.webContents.session.fetch(provider.unreadFeedUrl);
+        const feed = parseUnreadFeed(await res.text());
+        if (feed && pollId > appliedPoll) { appliedPoll = pollId; applyUnreadFeed(accountId, feed); }
+      } else {
+        const result = await view.webContents.executeJavaScript(provider.unreadScript);
+        if (typeof result === 'number' && result >= 0 && pollId > appliedPoll) { appliedPoll = pollId; setUnreadCount(accountId, result); }
+      }
     } catch { /* page not ready yet — next tick will retry */ }
   };
 
   // Poll once after initial load, then on every subsequent load + on a timer
   view.webContents.on('did-finish-load', poll);
-  const timer = setInterval(poll, 15_000);
+  view.webContents.on('page-title-updated', () => [0, 2_000, 6_000].forEach(delay => setTimeout(poll, delay)));
+  const timer = setInterval(poll, provider.unreadFeedUrl ? 10_000 : 15_000);
 
   // Clean up the interval when the view is destroyed
   view.webContents.once('destroyed', () => clearInterval(timer));
@@ -496,6 +507,7 @@ function showView(accountId, serviceId) {
   activeKey = key;
   view.setBounds(getViewBounds());
   mainWin.setTopBrowserView(view);
+  mainWin.webContents.send(IPC.ACTIVE_VIEW_CHANGED, { accountId, serviceId });
 }
 
 function reloadView(accountId, serviceId) {
@@ -530,6 +542,7 @@ function destroyAccountViews(accountId) {
 
   unreadCounts.delete(accountId);
   notifyAfter.delete(accountId);
+  newestMessageSeen.delete(accountId);
 
   if (activeKey && activeKey.startsWith(accountId + ':')) {
     activeKey = null;
@@ -605,6 +618,24 @@ function getActiveAccountId() {
 
 function viewKey(accountId, serviceId) {
   return `${accountId}:${serviceId}`;
+}
+
+function parseUnreadFeed(xml) {
+  const count = xml.match(/<fullcount>(\d+)<\/fullcount>/);
+  if (!count) return null;
+  const messageTimes = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)]
+    .map(entry => Date.parse((entry[1].match(/<modified>([^<]+)<\/modified>/) || [])[1]))
+    .filter(time => !Number.isNaN(time));
+  return { count: +count[1], messageTimes };
+}
+
+function applyUnreadFeed(accountId, feed) {
+  const seen = newestMessageSeen.get(accountId);
+  const fresh = seen === undefined ? 0 : feed.messageTimes.filter(time => time > seen).length;
+  newestMessageSeen.set(accountId, Math.max(seen || 0, ...feed.messageTimes));
+  unreadCounts.set(accountId, feed.count);
+  if (fresh > 0) notifications.fireNewEmailNotification(accountId, fresh);
+  broadcastUnread();
 }
 
 function setUnreadCount(accountId, count) {

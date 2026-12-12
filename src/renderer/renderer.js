@@ -67,6 +67,12 @@ async function init() {
     syncWelcomeScreen();
   });
 
+  window.mailwing.onActiveViewChanged((view) => {
+    activeAccountId = view.accountId;
+    activeServiceId = view.serviceId;
+    renderSidebar();
+  });
+
   window.mailwing.onUnreadUpdated((counts) => {
     cachedUnread = counts;
     updateUnreadBadges();
@@ -349,23 +355,14 @@ function updateUnreadBadges() {
 
 // ─── Switching ────────────────────────────────────────────────────────────────
 function switchAccount(accountId) {
-  activeAccountId = accountId;
-
   const account  = cachedAccounts.find(a => a.id === accountId);
   const provider = cachedProviders.find(p => p.id === account?.provider);
   const hasService = provider?.services.some(s => s.id === activeServiceId);
-  if (!hasService && provider) {
-    activeServiceId = provider.services[0]?.id || 'mail';
-  }
-
-  window.mailwing.switchView(accountId, activeServiceId);
-  renderSidebar();
+  window.mailwing.switchView(accountId, hasService ? activeServiceId : provider?.services[0]?.id || 'mail');
 }
 
 function switchService(serviceId) {
-  activeServiceId = serviceId;
   if (activeAccountId) window.mailwing.switchView(activeAccountId, serviceId);
-  renderServiceList();
 }
 
 // Account removal is now handled via the native OS context menu (right-click on account button).

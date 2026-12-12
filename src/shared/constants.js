@@ -33,6 +33,7 @@ const IPC = {
 
   // main → renderer (push)
   ACCOUNTS_UPDATED:  'accounts-updated',
+  ACTIVE_VIEW_CHANGED: 'active-view-changed',
   UNREAD_UPDATED:    'unread-updated',
   DARK_MODE_CHANGED: 'dark-mode-changed',
   SHOW_BUG_REPORT:   'show-bug-report',
