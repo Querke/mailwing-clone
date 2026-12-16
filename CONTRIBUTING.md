@@ -110,6 +110,7 @@ There is no automated test suite. Test manually before opening a PR:
 - **Toggle dark mode** (System Preferences / Settings) while the app is open if your change touches UI.
 - **Resize and reopen** the window to confirm window-state persistence still works.
 - **Test on the platforms you have access to.** Note in the PR description which platforms you tested.
+- **On Windows,** a debug build can run test scripts inside the app. See [docs/DEBUGGING.md](docs/DEBUGGING.md).
 
 ---
 

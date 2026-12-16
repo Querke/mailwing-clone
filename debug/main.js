@@ -18,7 +18,7 @@ electron.Notification.prototype.show = function () {
 const relaunch = electron.app.relaunch;
 electron.app.relaunch = (options = {}) => relaunch.call(electron.app, {
   ...options,
-  args: [...(options.args || []), ...process.argv.filter(arg => arg.startsWith('--control-pipe='))],
+  args: [...(options.args || []), ...process.argv.filter(arg => /^--(control-pipe|user-data-dir)=/.test(arg))],
 });
 
 electron.app.on('browser-window-created', (_e, win) => {

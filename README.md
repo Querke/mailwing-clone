@@ -174,6 +174,7 @@ src/
     preload.js          contextBridge API exposed to the renderer as window.mailwing
     renderer.js         Sidebar logic, account/service switching, keyboard shortcuts
     styles.css          Sidebar layout and dark-mode styles
+debug/                  Debug build for Windows (see docs/DEBUGGING.md)
 scripts/
   generate-icons.js     Generates PNG icons at build time (runs as postinstall)
 build/                  Generated icons (git-ignored; recreated by npm install)
