@@ -9,7 +9,9 @@
     "dist": "electron-builder",
     "dist:mac": "electron-builder --mac",
     "dist:win": "electron-builder --win",
-    "dist:linux": "electron-builder --linux"
+    "dist:linux": "electron-builder --linux",
+    "debug:build": "electron-builder --config debug/builder.js --win dir --publish never",
+    "debug:run": "node debug/run.js"
   },
   "dependencies": {
     "electron-store": "^8.2.0"

@@ -34,7 +34,7 @@ const PROVIDERS = {
     defaultService: 'mail',
 
     unreadTitleRegex: null,
-    unreadFeedUrl: 'https://mail.google.com/mail/feed/atom/%5Esmartlabel_personal',
+    unreadFeedUrl: 'https://mail.google.com/mail/feed/atom',
 
     // Selector for the avatar image on a logged-in Gmail page
     avatarSelector: 'a[href*="SignOutOptions"] img[src*="googleusercontent.com"], img[src*="googleusercontent.com/ogw/"], img[data-src*="googleusercontent"]',

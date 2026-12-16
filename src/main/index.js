@@ -84,6 +84,14 @@ function setAppMenu(win) {
         { role: 'pasteAndMatchStyle' },
         { role: 'delete' },
         { role: 'selectAll' },
+        { type: 'separator' },
+        {
+          label: 'Restart in Tray (like Windows start)',
+          click: () => {
+            app.relaunch({ args: [START_IN_TRAY_ARG] });
+            app.quit();
+          },
+        },
       ],
     },
     { label: 'Help', submenu: helpSubmenu },

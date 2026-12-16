@@ -124,32 +124,43 @@ function createView(accountId, serviceId) {
     try { view.webContents.loadURL(service.url); } catch { /* already destroyed */ }
   });
 
+  view.webContents.on('did-fail-load', (_event, errorCode, _description, _url, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    setTimeout(() => {
+      if (view.webContents && !view.webContents.isDestroyed()) view.webContents.reload();
+    }, 5_000);
+  });
+
   // Open popups/new windows in the system browser, except for auth-origin
   // popups which must stay in-app to share the account's session cookies.
   // Passkey challenges and OAuth flows open child windows that need access
   // to the same cookies/auth state as the parent page.
-  view.webContents.setWindowOpenHandler(({ url }) => {
-    if (!urlMatchesDomains(url, provider.safeDomains)) {
-      if (isSafeExternalUrl(url)) require('electron').shell.openExternal(url);
-      return { action: 'deny' };
-    }
+  const routeNewWindows = (contents) => {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (!opensInApp(url, view.webContents.getURL(), provider)) {
+        if (isSafeExternalUrl(url)) require('electron').shell.openExternal(url);
+        return { action: 'deny' };
+      }
 
-    // Allow in-app with the same isolated session so auth state is shared.
-    // Use the partition string rather than a session instance — Electron's
-    // setWindowOpenHandler propagates `partition` more reliably through
-    // overrideBrowserWindowOptions than a `session` reference, which fixes
-    // calendar-invite RSVP popups re-prompting for login.
-    return {
-      action: 'allow',
-      overrideBrowserWindowOptions: {
-        webPreferences: {
-          partition:        'persist:mailwing-' + accountId,
-          contextIsolation: true,
-          nodeIntegration:  false,
+      // Allow in-app with the same isolated session so auth state is shared.
+      // Use the partition string rather than a session instance — Electron's
+      // setWindowOpenHandler propagates `partition` more reliably through
+      // overrideBrowserWindowOptions than a `session` reference, which fixes
+      // calendar-invite RSVP popups re-prompting for login.
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          webPreferences: {
+            partition:        'persist:mailwing-' + accountId,
+            contextIsolation: true,
+            nodeIntegration:  false,
+          },
         },
-      },
-    };
-  });
+      };
+    });
+    contents.on('did-create-window', childWin => routeNewWindows(childWin.webContents));
+  };
+  routeNewWindows(view.webContents);
 
   // After an auth popup closes (post-login, post-passkey), the parent view is
   // often still on the signed-out landing page. Reload it so the inbox appears
@@ -618,6 +629,12 @@ function getActiveAccountId() {
 
 function viewKey(accountId, serviceId) {
   return `${accountId}:${serviceId}`;
+}
+
+function opensInApp(url, pageUrl, provider) {
+  if (!urlMatchesDomains(url, provider.safeDomains)) return false;
+  const appHosts = [pageUrl, ...provider.services.map(s => s.url)].map(u => new URL(u).hostname);
+  return AUTH_HOST_PATTERN.test(new URL(url).hostname) || urlMatchesDomains(url, appHosts);
 }
 
 function parseUnreadFeed(xml) {
