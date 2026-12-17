@@ -39,6 +39,8 @@ let bannerVisible = false;
 //   signin.* / auth.* / oauth.* — generic fallbacks for less-common providers
 const AUTH_HOST_PATTERN = /^(accounts?|login|signin|auth|oauth)\./i;
 
+const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
 // ─── Init ────────────────────────────────────────────────────────────────────
 
 function init({ win, accountsModule }) {
@@ -637,21 +639,31 @@ function opensInApp(url, pageUrl, provider) {
   return AUTH_HOST_PATTERN.test(new URL(url).hostname) || urlMatchesDomains(url, appHosts);
 }
 
+function decodeXml(text) {
+  return text.replace(/&(?:#(\d+)|#x([\da-fA-F]+)|(amp|lt|gt|quot|apos));/g, (_match, decimal, hex, name) =>
+    name ? XML_ENTITIES[name] : String.fromCodePoint(decimal || parseInt(hex, 16)));
+}
+
 function parseUnreadFeed(xml) {
   const count = xml.match(/<fullcount>(\d+)<\/fullcount>/);
   if (!count) return null;
-  const messageTimes = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)]
-    .map(entry => Date.parse((entry[1].match(/<modified>([^<]+)<\/modified>/) || [])[1]))
-    .filter(time => !Number.isNaN(time));
-  return { count: +count[1], messageTimes };
+  const messages = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].map(([, entry]) => {
+    const text = pattern => decodeXml(entry.match(pattern)?.[1] || '');
+    return {
+      time:    Date.parse(text(/<modified>([^<]+)/)),
+      from:    text(/<author>\s*<name>([^<]+)/) || text(/<email>([^<]+)/),
+      subject: text(/<title>([^<]+)/) || '(no subject)',
+    };
+  }).filter(message => !Number.isNaN(message.time));
+  return { count: +count[1], messages };
 }
 
 function applyUnreadFeed(accountId, feed) {
   const seen = newestMessageSeen.get(accountId);
-  const fresh = seen === undefined ? 0 : feed.messageTimes.filter(time => time > seen).length;
-  newestMessageSeen.set(accountId, Math.max(seen || 0, ...feed.messageTimes));
+  const fresh = feed.messages.filter(message => message.time > seen);
+  newestMessageSeen.set(accountId, Math.max(seen || 0, ...feed.messages.map(message => message.time)));
   unreadCounts.set(accountId, feed.count);
-  if (fresh > 0) notifications.fireNewEmailNotification(accountId, fresh);
+  if (fresh.length) notifications.fireNewEmailNotification(accountId, fresh.length, fresh);
   broadcastUnread();
 }
 
@@ -659,6 +671,7 @@ function setUnreadCount(accountId, count) {
   const prev = unreadCounts.get(accountId) || 0;
   unreadCounts.set(accountId, count);
   if (count > prev && Date.now() > notifyAfter.get(accountId)) {
+    notifyAfter.set(accountId, Date.now() + 5_000);
     notifications.fireNewEmailNotification(accountId, count - prev);
   }
   broadcastUnread();

@@ -9,9 +9,9 @@ const note = text => events.push(`${new Date().toTimeString().slice(0, 8)} ${tex
 
 const showNotification = electron.Notification.prototype.show;
 electron.Notification.prototype.show = function () {
-  this.on('show', () => note(`notification shown by Windows: ${this.body}`));
+  this.on('show', () => note(`notification shown by Windows: ${this.title} | ${this.body}`));
   this.on('failed', (_e, error) => note(`notification failed: ${error}`));
-  note(`notification sent: ${this.body}`);
+  note(`notification sent: ${this.title} | ${this.body}`);
   return showNotification.call(this);
 };
 

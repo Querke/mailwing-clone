@@ -160,7 +160,7 @@ Gmail closes the compose window when the mail is sent, so `"sent": true` means i
 
 1. Start the debug app, with `--start-in-tray` to test the tray. Wait 15 seconds: the first read of the inbox never notifies.
 2. Run `send.js`.
-3. Wait 15 seconds and run `state.js`. `events` must end with `notification sent` and `notification shown by Windows`.
+3. Wait 15 seconds and run `state.js`. `events` must end with `notification sent` and `notification shown by Windows`, both with the sender, the subject and the address it was sent to.
 
 ### Does it start in the tray? (`restart.js`)
 
@@ -232,7 +232,8 @@ return 'quitting';
 ## How the app decides
 
 - **Gmail badge:** `<fullcount>` in Gmail's Atom feed for the whole inbox, read every 10 seconds and right after the page title changes. The feed for only the Primary category is not enough: Gmail keeps sorting mail into categories such as Updates, even with the category tabs turned off.
-- **Gmail notification:** a mail in the feed with a newer `<modified>` time than the newest one seen so far. The first read after a start only sets that time, so mail that came while the app was closed does not notify. Each account gets at most one notification every 5 seconds.
+- **Gmail notification:** a mail in the feed with a newer `<modified>` time than the newest one seen so far. The first read after a start only sets that time, so mail that came while the app was closed does not notify. The sender and subject come from the same feed. In a thread, `<author>` is the last person who wrote. Mails that arrive between two reads share one notification with one line per mail. Windows shows four lines, so with five or more mails it lists the newest three and how many more there are.
+- **Notification for the other providers:** the unread count went up. They only give a count, so there is no sender or subject. Each account gets at most one notification every 5 seconds, and none in the first minute after a start.
 - **Links:** `opensInApp` in `src/main/viewManager.js`. Sign-in pages, the page's own site and the provider's services stay in the app. The rest goes to the default browser.
 - **No internet:** a page that fails to load is loaded again after 5 seconds, until it works.
 

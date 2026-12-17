@@ -7,10 +7,6 @@ let accountsModule   = null;
 let viewManagerModule = null;
 let mainWin          = null;
 
-// Per-account cooldown to avoid notification spam
-const lastNotified  = new Map();
-const COOLDOWN_MS   = 5000;
-
 function init({ accountsModule: am, viewManagerModule: vm, win }) {
   accountsModule    = am;
   viewManagerModule = vm;
@@ -25,22 +21,20 @@ function init({ accountsModule: am, viewManagerModule: vm, win }) {
  * @param {string} accountId
  * @param {number} newCount   Number of new messages since last check
  */
-function fireNewEmailNotification(accountId, newCount) {
-  const now = Date.now();
-  if (now - (lastNotified.get(accountId) || 0) < COOLDOWN_MS) return;
-  lastNotified.set(accountId, now);
-
+function fireNewEmailNotification(accountId, newCount, messages = []) {
   if (!Notification.isSupported()) return;
 
   const account = accountsModule ? accountsModule.getAccounts().find(a => a.id === accountId) : null;
   const label   = account?.email || (account?.provider ? `${account.provider} account` : 'your account');
-  const plural  = newCount > 1 ? 's' : '';
+  const lines   = messages.map(m => `${m.from} - ${m.subject}`.replace(/^(.{39}).{2,}/su, '$1…'));
 
   const iconPath = path.join(__dirname, '../../build/icon.png');
 
   const n = new Notification({
-    title: 'New mail',
-    body:  `${newCount} new message${plural} in ${label}`,
+    title: `${newCount > 1 ? `${newCount} new messages` : 'New message'} in ${label}`,
+    body:  messages.length === 1
+      ? `${messages[0].from}\n${messages[0].subject}`
+      : (lines.length > 4 ? [...lines.slice(0, 3), `+ ${lines.length - 3} more`] : lines).join('\n'),
     icon:  iconPath,
     silent: false,
   });
