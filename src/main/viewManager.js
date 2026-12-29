@@ -1,6 +1,6 @@
 'use strict';
 
-const { BrowserView, net } = require('electron');
+const { BrowserView, BrowserWindow, net } = require('electron');
 const { PROVIDERS }        = require('../shared/providers');
 const { SIDEBAR_WIDTH, IPC, urlMatchesDomains, isSafeExternalUrl } = require('../shared/constants');
 const sessionManager       = require('./sessionManager');
@@ -12,6 +12,8 @@ let trayModule = null; // set via setTray() after tray is initialised
 
 // Map from "accountId:serviceId" → BrowserView
 const views = new Map();
+const lastUrls = new Map();
+const feedChecks = new Map();
 
 // Unread counts per account (mail view only)
 const unreadCounts = new Map();
@@ -39,6 +41,8 @@ let bannerVisible = false;
 //   signin.* / auth.* / oauth.* — generic fallbacks for less-common providers
 const AUTH_HOST_PATTERN = /^(accounts?|login|signin|auth|oauth)\./i;
 
+const CLOSE_UNSEEN_AFTER = 5 * 60_000;
+
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
 // ─── Init ────────────────────────────────────────────────────────────────────
@@ -46,6 +50,11 @@ const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 function init({ win, accountsModule }) {
   mainWin  = win;
   accounts = accountsModule;
+  ['show', 'restore', 'maximize', 'focus'].forEach(event => win.on(event, openActiveView));
+}
+
+function isWindowOpen() {
+  return mainWin.isVisible() && !mainWin.isMinimized();
 }
 
 function setTray(t) {
@@ -99,6 +108,7 @@ function createView(accountId, serviceId) {
   const service = provider.services.find(s => s.id === serviceId);
   if (!service) throw new Error('viewManager: unknown service: ' + serviceId);
 
+  const key  = viewKey(accountId, serviceId);
   const sess = sessionManager.getOrCreateSession(accountId, provider);
 
   const view = new BrowserView({
@@ -115,9 +125,17 @@ function createView(accountId, serviceId) {
   // A 1×1 viewport causes responsive SPAs (e.g. Zoho Mail) to collapse their
   // sidebar and never render the folder tree — unread counts become inaccessible.
   mainWin.addBrowserView(view);
-  view.setBounds(getOffscreenBounds());
+  view.setBounds(key === activeKey ? getViewBounds() : getOffscreenBounds());
 
-  view.webContents.loadURL(service.url);
+  view.webContents.loadURL(lastUrls.get(key) || service.url);
+
+  view.webContents.once('destroyed', () => {
+    if (views.get(key) !== view) return;
+    views.delete(key);
+    if (mainWin.isDestroyed()) return;
+    mainWin.removeBrowserView(view);
+    openActiveView();
+  });
 
   // Gracefully recover from renderer crashes — reload to the service's home URL
   // rather than leaving a dead, blank view that can corrupt main-process state.
@@ -195,6 +213,7 @@ function createView(accountId, serviceId) {
   // Mail views: track unread count, extract avatar, and inject provider CSS overrides
   if (serviceId === 'mail') {
     notifyAfter.set(accountId, Date.now() + 60_000);
+    if (provider.unreadFeedUrl) startFeedCheck(accountId, provider);
     attachTitleWatcher(view, accountId, provider);
     attachUnreadPoller(view, accountId, provider);
     attachAvatarExtractor(view, accountId, provider, sess);
@@ -205,8 +224,34 @@ function createView(accountId, serviceId) {
     }
   }
 
-  views.set(viewKey(accountId, serviceId), view);
+  attachUnseenCloser(view, accountId, service, provider);
+  views.set(key, view);
   return view;
+}
+
+function attachUnseenCloser(view, accountId, service, provider) {
+  const key             = viewKey(accountId, service.id);
+  const { webContents } = view;
+  const { session }     = webContents;
+  let lastSeen = Date.now();
+
+  const timer = setInterval(async () => {
+    if (key === activeKey && isWindowOpen()) lastSeen = Date.now();
+    if (Date.now() - lastSeen < CLOSE_UNSEEN_AFTER) return;
+    if (service.id === 'mail' && !feedChecks.get(accountId)?.works) return;
+    if (webContents.isCurrentlyAudible() || BrowserWindow.getAllWindows().some(w => w.webContents.session === session)) return;
+    if (provider.sendButtonSelector) {
+      const writing = await webContents.executeJavaScript(`!!document.querySelector('${provider.sendButtonSelector}')`).catch(() => false);
+      if (writing || webContents.isDestroyed()) return;
+    }
+
+    const url = webContents.getURL();
+    if (urlMatchesDomains(url, [new URL(service.url).hostname]) && !url.includes('mailto')) lastUrls.set(key, url);
+    else lastUrls.delete(key);
+    webContents.close({ waitForBeforeUnload: true });
+  }, 10_000);
+
+  webContents.once('destroyed', () => clearInterval(timer));
 }
 
 function attachTitleWatcher(view, accountId, provider) {
@@ -247,37 +292,56 @@ function attachTitleWatcher(view, accountId, provider) {
   view.webContents.on('did-navigate-in-page', ()        => applyTitle(view.webContents.getTitle()));
 }
 
+function startFeedCheck(accountId, provider) {
+  if (feedChecks.has(accountId)) return;
+  const sess  = sessionManager.getOrCreateSession(accountId, provider);
+  const check = { works: false };
+  let startedChecks = 0;
+  let appliedCheck  = 0;
+  let misses        = 0;
+
+  check.run = async () => {
+    const checkId = ++startedChecks;
+    try {
+      const res  = await sess.fetch(provider.unreadFeedUrl);
+      const feed = parseUnreadFeed(await res.text());
+      if (checkId < appliedCheck || feedChecks.get(accountId) !== check) return;
+      appliedCheck = checkId;
+      misses = feed ? 0 : misses + 1;
+      check.works = !!feed || (check.works && misses < 3);
+      if (feed) applyUnreadFeed(accountId, feed);
+      else if (misses >= 3 && !views.has(viewKey(accountId, 'mail'))) createView(accountId, 'mail');
+    } catch { /* offline — next tick will retry */ }
+  };
+
+  check.timer = setInterval(check.run, 10_000);
+  feedChecks.set(accountId, check);
+  check.run();
+}
+
 /**
- * Runs provider.unreadScript inside the mail page every 30 s as a DOM-based fallback.
- * This catches providers whose title doesn't reliably encode the unread count.
+ * Keeps the unread count fresh while the mail page is open. Providers without a
+ * feed run provider.unreadScript inside the page every 15 s.
  */
 function attachUnreadPoller(view, accountId, provider) {
   if (!provider.unreadScript && !provider.unreadFeedUrl) return;
 
-  let startedPolls = 0;
-  let appliedPoll = 0;
-  const poll = async () => {
+  const readPage = async () => {
     if (!view || !view.webContents || view.webContents.isDestroyed()) return;
-    const pollId = ++startedPolls;
     try {
-      if (provider.unreadFeedUrl) {
-        const res = await view.webContents.session.fetch(provider.unreadFeedUrl);
-        const feed = parseUnreadFeed(await res.text());
-        if (feed && pollId > appliedPoll) { appliedPoll = pollId; applyUnreadFeed(accountId, feed); }
-      } else {
-        const result = await view.webContents.executeJavaScript(provider.unreadScript);
-        if (typeof result === 'number' && result >= 0 && pollId > appliedPoll) { appliedPoll = pollId; setUnreadCount(accountId, result); }
-      }
+      const count = await view.webContents.executeJavaScript(provider.unreadScript);
+      if (typeof count === 'number' && count >= 0) setUnreadCount(accountId, count);
     } catch { /* page not ready yet — next tick will retry */ }
   };
+  const poll = provider.unreadFeedUrl ? feedChecks.get(accountId).run : readPage;
 
   // Poll once after initial load, then on every subsequent load + on a timer
   view.webContents.on('did-finish-load', poll);
   view.webContents.on('page-title-updated', () => [0, 2_000, 6_000].forEach(delay => setTimeout(poll, delay)));
-  const timer = setInterval(poll, provider.unreadFeedUrl ? 10_000 : 15_000);
-
-  // Clean up the interval when the view is destroyed
-  view.webContents.once('destroyed', () => clearInterval(timer));
+  if (!provider.unreadFeedUrl) {
+    const timer = setInterval(poll, 15_000);
+    view.webContents.once('destroyed', () => clearInterval(timer));
+  }
 
   // ── Diagnostic (Zoho-only): drill into the nav pane to find the unread count element ──
   if (provider.id === 'zoho') {
@@ -503,24 +567,21 @@ function attachAvatarExtractor(view, accountId, provider, sess) {
 // ─── Show / hide ─────────────────────────────────────────────────────────────
 
 function showView(accountId, serviceId) {
-  const key = viewKey(accountId, serviceId);
-
-  // Create lazily on first access
-  let view = views.get(key);
-  if (!view) view = createView(accountId, serviceId);
+  activeKey = viewKey(accountId, serviceId);
 
   // Move every other view off-screen (keeps them loaded, avoids reload flicker).
   // Keep real dimensions so responsive SPAs don't collapse their layout.
-  for (const [k, v] of views) {
-    if (k !== key && v.webContents && !v.webContents.isDestroyed()) {
-      v.setBounds(getOffscreenBounds());
-    }
+  for (const [key, view] of views) {
+    view.setBounds(key === activeKey ? getViewBounds() : getOffscreenBounds());
   }
 
-  activeKey = key;
-  view.setBounds(getViewBounds());
-  mainWin.setTopBrowserView(view);
+  if (views.has(activeKey)) mainWin.setTopBrowserView(views.get(activeKey));
+  else openActiveView();
   mainWin.webContents.send(IPC.ACTIVE_VIEW_CHANGED, { accountId, serviceId });
+}
+
+function openActiveView() {
+  if (activeKey && !views.has(activeKey) && isWindowOpen()) createView(...activeKey.split(':'));
 }
 
 function reloadView(accountId, serviceId) {
@@ -540,10 +601,16 @@ function destroyAllViews() {
   }
   views.clear();
   activeKey = null;
+  for (const { timer } of feedChecks.values()) clearInterval(timer);
+  feedChecks.clear();
 }
 
 /** Remove all views for an account and clean up. */
 function destroyAccountViews(accountId) {
+  if (activeKey && activeKey.startsWith(accountId + ':')) {
+    activeKey = null;
+  }
+
   for (const [key, view] of views) {
     if (!key.startsWith(accountId + ':')) continue;
     try {
@@ -556,30 +623,26 @@ function destroyAccountViews(accountId) {
   unreadCounts.delete(accountId);
   notifyAfter.delete(accountId);
   newestMessageSeen.delete(accountId);
-
-  if (activeKey && activeKey.startsWith(accountId + ':')) {
-    activeKey = null;
-  }
+  clearInterval(feedChecks.get(accountId)?.timer);
+  feedChecks.delete(accountId);
 
   broadcastUnread();
   sessionManager.destroySession(accountId);
 }
 
-// ─── Background warm-up ───────────────────────────────────────────────────────
+// ─── Mail checks ──────────────────────────────────────────────────────────────
 
 /**
- * Pre-create the mail view for every account that doesn't have one yet.
- * Views are placed off-screen so they load and start polling in the background
- * without being visible. Call once at startup after showing the first account.
+ * Start checking every account for new mail: through the feed if the provider
+ * has one, otherwise through its mail page, loaded off-screen.
+ * Call once at startup after showing the first account.
  */
-function warmUpMailViews() {
+function startMailChecks() {
   for (const account of accounts.getAccounts()) {
     const provider = PROVIDERS[account.provider];
     if (!provider) continue;
-    const key = viewKey(account.id, 'mail');
-    if (!views.has(key)) {
-      try { createView(account.id, 'mail'); } catch { /* account data not ready */ }
-    }
+    if (provider.unreadFeedUrl) startFeedCheck(account.id, provider);
+    else if (!views.has(viewKey(account.id, 'mail'))) createView(account.id, 'mail');
   }
 }
 
@@ -696,7 +759,7 @@ module.exports = {
   destroyAccountViews,
   getActiveAccountId,
   relayout,
-  warmUpMailViews,
+  startMailChecks,
   hideActiveView,
   revealActiveView,
   setBannerVisible,

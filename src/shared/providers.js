@@ -36,6 +36,8 @@ const PROVIDERS = {
     unreadTitleRegex: null,
     unreadFeedUrl: 'https://mail.google.com/mail/feed/atom',
 
+    sendButtonSelector: '.aoO',
+
     // Selector for the avatar image on a logged-in Gmail page
     avatarSelector: 'a[href*="SignOutOptions"] img[src*="googleusercontent.com"], img[src*="googleusercontent.com/ogw/"], img[data-src*="googleusercontent"]',
 

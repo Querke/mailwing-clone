@@ -17,10 +17,7 @@ const ipcHandlers     = require('./ipcHandlers');
 // Must be set before app is ready.
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
-app.commandLine.appendSwitch('enable-gpu-rasterization');
-if (process.platform === 'darwin') {
-  app.commandLine.appendSwitch('enable-features', 'Metal');
-}
+app.disableHardwareAcceleration();
 
 // ─── Single-instance lock ────────────────────────────────────────────────────
 // On Windows/Linux, a second launch with a mailto: URL fires 'second-instance'
@@ -190,10 +187,7 @@ function createWindow() {
     }
   }
 
-  // Pre-load mail views for all other accounts in the background so their
-  // unread pollers start immediately — counts appear without needing to
-  // visit each account manually.
-  viewManager.warmUpMailViews();
+  viewManager.startMailChecks();
 
   // Fires only on actual quit (forceQuit = true).
   mainWin.on('closed', () => {

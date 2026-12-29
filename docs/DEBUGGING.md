@@ -66,6 +66,8 @@ A script is the body of an async function: `await` works, and the value you `ret
 
 ## Scripts for common checks
 
+A Gmail page is only open while you use it. `links.js` and `offline.js` need the page of the first account, so start the app without `--start-in-tray` for those.
+
 ### What is the app doing? (`state.js`)
 
 ```js
@@ -75,7 +77,7 @@ return {
   windows: electron.BrowserWindow.getAllWindows().map(w => ({ visible: w.isVisible(), minimized: w.isMinimized(), focused: w.isFocused() })),
   accounts: accounts.getAccounts().map((account) => {
     const view = viewManager.getView(account.id, 'mail');
-    return { email: account.email, page: view ? view.webContents.getURL() : 'not loaded' };
+    return { email: account.email, page: view ? view.webContents.getURL() : 'closed' };
   }),
   events,
 };
@@ -90,19 +92,34 @@ const badges = await sidebar.webContents.executeJavaScript(`Object.fromEntries(
 )`);
 const result = [];
 for (const { id, email } of accounts.getAccounts().filter(a => a.provider === 'google')) {
-  const { webContents } = viewManager.getView(id, 'mail');
-  const feed = await (await webContents.session.fetch(providers.google.unreadFeedUrl)).text();
+  const page = viewManager.getView(id, 'mail')?.webContents;
+  const feed = await (await electron.session.fromPartition('persist:mailwing-' + id).fetch(providers.google.unreadFeedUrl)).text();
   result.push({
     email,
     badge: badges[id],
     feed: feed.match(/<fullcount>(\d+)</)?.[1],
-    gmailMenu: await webContents.executeJavaScript(`document.querySelector('a[href$="#inbox"][aria-label]')?.getAttribute('aria-label')`),
+    gmailMenu: page ? await page.executeJavaScript(`document.querySelector('a[href$="#inbox"][aria-label]')?.getAttribute('aria-label')`) : 'page closed',
   });
 }
 return result;
 ```
 
-`badge`, `feed` and the number in `gmailMenu` must be the same.
+`badge` and `feed` must be the same, and so must the number in `gmailMenu` if the page is open.
+
+### Do unseen pages close? (`pages.js`)
+
+```js
+const open = () => accounts.getAccounts().filter(a => viewManager.getView(a.id, 'mail')).map(a => a.email);
+const result = { before: open() };
+const { now } = Date;
+Date.now = () => now() + 6 * 60_000;
+await new Promise(resolve => setTimeout(resolve, 12_000));
+Date.now = now;
+result.after = open();
+return result;
+```
+
+This moves the app's clock 6 minutes ahead for 12 seconds. With only Gmail accounts, `after` must list just the account you see in the window, or nothing when the window is in the tray.
 
 ### Send a test mail (`send.js`)
 
@@ -231,7 +248,9 @@ return 'quitting';
 
 ## How the app decides
 
-- **Gmail badge:** `<fullcount>` in Gmail's Atom feed for the whole inbox, read every 10 seconds and right after the page title changes. The feed for only the Primary category is not enough: Gmail keeps sorting mail into categories such as Updates, even with the category tabs turned off.
+- **Open pages:** a page opens when the window shows it, and closes once it has been out of sight for 5 minutes. It stays open while a mail is being written, sound is playing, one of the account's popup windows is open, or the page reports unsaved work. The mail pages of the other providers never close, because their unread count is read from the page.
+- **Gmail login:** if the feed gives no count three times in a row, the app opens the account's page in the background, because loading it renews the login. The page stays open until the feed works again.
+- **Gmail badge:** `<fullcount>` in Gmail's Atom feed for the whole inbox, read every 10 seconds, with or without an open page, and right after the page title changes. The feed for only the Primary category is not enough: Gmail keeps sorting mail into categories such as Updates, even with the category tabs turned off.
 - **Gmail notification:** a mail in the feed with a newer `<modified>` time than the newest one seen so far. The first read after a start only sets that time, so mail that came while the app was closed does not notify. The sender and subject come from the same feed. In a thread, `<author>` is the last person who wrote. Mails that arrive between two reads share one notification with one line per mail. Windows shows four lines, so with five or more mails it lists the newest three and how many more there are.
 - **Notification for the other providers:** the unread count went up. They only give a count, so there is no sender or subject. Each account gets at most one notification every 5 seconds, and none in the first minute after a start.
 - **Links:** `opensInApp` in `src/main/viewManager.js`. Sign-in pages, the page's own site and the provider's services stay in the app. The rest goes to the default browser.
